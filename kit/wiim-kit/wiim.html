@@ -101,6 +101,20 @@
   .pill.bad { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); font-weight: 500; }
   .alert { font-size: 13px; color: var(--warn); background: var(--warn-bg); border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
   .miss { font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+  .edbar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 6px; }
+  .edbar .fmt { display: inline-flex; gap: 4px; }
+  .edbar button.btn { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  .edhint { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+  .edlist { font-size: 12.5px; margin-bottom: 10px; padding: 0; }
+  .edlist ul { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+  .edlist li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  .edlist li.off { border-color: var(--warn); }
+  .edlist .tx { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+  .edlist .st { color: var(--muted); }
+  .sheet [data-eid][contenteditable="true"] { cursor: text; outline: 1px dashed transparent; outline-offset: 1px; }
+  .sheet [data-eid][contenteditable="true"]:hover { outline-color: rgba(47, 111, 176, .55); }
+  .sheet [data-eid][contenteditable="true"]:focus { outline: 1.5px solid #2f6fb0; }
+  .sheet .blk.ed { background: #fff4d6; }
   .pages { --z: 1; display: flex; flex-direction: column; gap: 14px; align-items: center; }
   .sheet-wrap { width: calc(793.7px * var(--z)); height: calc(1122.5px * var(--z)); flex: 0 0 auto; }
   .sheet {
@@ -309,6 +323,21 @@
       <div class="status" id="status"></div>
       <div id="alerts"></div>
       <div class="miss" id="miss"></div>
+      <div class="edbar" id="edbar">
+        <label class="check"><input type="checkbox" id="f-edit" checked><span>미리보기에서 직접 수정</span></label>
+        <span class="fmt" role="group" aria-label="서식">
+          <button type="button" class="btn" data-fmt="b"><b>굵게</b></button>
+          <button type="button" class="btn" data-fmt="u"><u>밑줄</u></button>
+          <button type="button" class="btn" data-fmt="s"><s>삭선</s></button>
+        </span>
+        <button type="button" class="btn" id="btn-ed-undo">이 문단 원래대로</button>
+      </div>
+      <p class="edhint">미리보기의 글을 클릭하면 바로 고칠 수 있고(노란 바탕은 고친 문단), 글자를 드래그해 선택한 뒤 굵게·밑줄·삭선을 누르면 서식이 바뀝니다(Ctrl+B, Ctrl+U). 문단의 글을 모두 지우면 그 문단이 문서에서 빠집니다. 사건 표시 표와 서명란은 왼쪽 입력칸에서 고칩니다. 왼쪽 입력값이 들어간 문단은 입력을 마친 뒤에 고치십시오(입력값이 바뀌면 그 문단의 수정은 적용되지 않습니다).</p>
+      <details class="edlist" id="edlist" hidden>
+        <summary id="edlistSum"></summary>
+        <ul id="edlistBody"></ul>
+        <button type="button" class="link" id="btn-ed-clear">수정 모두 되돌리기</button>
+      </details>
       <div class="pages" id="pages"></div>
     </section>
   </div>
@@ -440,6 +469,7 @@
       oNo: false, oAcq: false, oSus: false, oFine: false, oWar: false, special: '',
       date: '', dateSame: true, date2: '',
       csText: '', client: '',
+      edits: {},
       office: '진앤솔 법률사무소', lawyer: '변호사 강 정 한'
     };
   }
@@ -529,6 +559,75 @@
     box.push(Q([R(dateText(d2))], { align: 'center', before: 85, scale: 100 }));
     box.push(Q([R('의 뢰 인 : ' + client + (civil ? '    (인)' : '    (인 또는 서명)'))], { align: 'center', before: 30, scale: 100 }));
     return [{ k: 'box', blocks: box }];
+  }
+
+  /* ---------- 직접 수정 ---------- */
+  // 미리보기에서 고친 문단은 v.edits 에 { 열쇠: 글자 조각 배열 } 로 둔다. 빈 배열은 그 문단을 문서에서 뺀다는 뜻이다.
+  // 열쇠는 '생성된 본문 글자 + 같은 글자가 앞에 몇 번 나왔는지'이다. 입력값이 바뀌어 본문 글자가 달라진 문단에는
+  // 수정이 붙지 않고(보관만 함), 입력값을 되돌리면 다시 적용된다.
+  function normRuns(rs) {
+    var out = [];
+    (rs || []).forEach(function (r) {
+      if (!r || !r.x) return;
+      var q = { x: String(r.x), b: !!r.b, u: !!r.u, s: !!r.s }, p = out[out.length - 1];
+      if (p && p.b === q.b && p.u === q.u && p.s === q.s) p.x += q.x; else out.push(q);
+    });
+    return out;
+  }
+  function sameRuns(a, b) {
+    a = normRuns(a); b = normRuns(b);
+    if (a.length !== b.length) return false;
+    return a.every(function (r, i) { return r.x === b[i].x && r.b === b[i].b && r.u === b[i].u && r.s === b[i].s; });
+  }
+  // 글자 위치 [a, z) 의 서식(flag: 'b' 굵게, 'u' 밑줄, 's' 삭선)을 켜거나 끈다. 범위가 모두 켜져 있으면 끈다.
+  function toggleFmt(rs, a, z, flag) {
+    var parts = [], pos = 0;
+    normRuns(rs).forEach(function (r) {
+      var e = pos + r.x.length, i0 = Math.max(a, pos), i1 = Math.min(z, e);
+      function piece(t, on) { return { x: t, b: r.b, u: r.u, s: r.s, on: on }; }
+      if (i0 >= i1) parts.push(piece(r.x, false));
+      else {
+        if (i0 > pos) parts.push(piece(r.x.slice(0, i0 - pos), false));
+        parts.push(piece(r.x.slice(i0 - pos, i1 - pos), true));
+        if (i1 < e) parts.push(piece(r.x.slice(i1 - pos), false));
+      }
+      pos = e;
+    });
+    var sel = parts.filter(function (q) { return q.on; });
+    var allOn = sel.length > 0 && sel.every(function (q) { return q[flag]; });
+    parts.forEach(function (q) { if (q.on) q[flag] = !allOn; });
+    return normRuns(parts);
+  }
+  function applyEdits(m, v) {
+    var ed = v.edits || {}, seen = {};
+    m.ekeys = []; m.eorig = []; m.edone = {};
+    function visit(arr) {
+      for (var i = 0; i < arr.length; i++) {
+        var b = arr[i];
+        if (b.k === 'box') { visit(b.blocks); continue; }
+        if (b.k !== 'p') continue;
+        var base = textOf(b.runs);
+        if (!base.replace(/[\s ]/g, '')) continue;
+        var n = seen[base] || 0; seen[base] = n + 1;
+        var key = m.type + '\u0002' + base + '\u0001' + n;   // 양식(형사·민사)마다 따로 보관
+        b.eid = m.ekeys.length; m.ekeys.push(key); m.eorig.push(b.runs);
+        if (Object.prototype.hasOwnProperty.call(ed, key)) {
+          var rs = normRuns(ed[key]);
+          if (!rs.length) {   // 문단 삭제: 쪽 나눔 표시는 다음 문단이 이어받는다
+            if (b.pageBreak && arr[i + 1] && arr[i + 1].k === 'p') arr[i + 1].pageBreak = true;
+            arr.splice(i, 1); i--; m.edone[key] = 'del'; continue;
+          }
+          b.runs = rs; b.ed = true; m.edone[key] = 'ed';
+        }
+      }
+    }
+    if (m.type === 'civil') {
+      visit(m.head); m.units.forEach(visit);
+      m.units = m.units.filter(function (u) { return u.length; });
+      visit(m.closing); visit(m.box);
+    } else m.pages.forEach(visit);
+    m.orphans = Object.keys(ed).filter(function (k) { return k.indexOf(m.type + '\u0002') === 0 && m.ekeys.indexOf(k) < 0; });
+    return m;
   }
 
   /* ===== 형사 ===== */
@@ -633,7 +732,7 @@
     p2.push(P([R(dateText(v.date))], { size: 11, scale: 100, align: 'center', pitch: 19, before: L.dateBefore, after: L.dateBefore * 0.6 }));
     sigBlocks(v, L, eul).forEach(function (b) { p2.push(b); });
 
-    return { type: 'crim', level: lvl, pages: [p1, p2, consentBox(v, 'crim', office)], office: office, title: TYPES.crim.title };
+    return applyEdits({ type: 'crim', level: lvl, pages: [p1, p2, consentBox(v, 'crim', office)], office: office, title: TYPES.crim.title }, v);
   }
 
   /* ===== 민사·행정 ===== */
@@ -740,7 +839,7 @@
     closing.push(P([R(dateText(v.date))], { size: 11, scale: 100, align: 'center', pitch: 19, before: L.dateBefore, after: 4 }));
     sigBlocks(v, L, eul).forEach(function (b) { closing.push(b); });
 
-    return { type: 'civil', level: lvl, head: head, units: U, closing: closing, box: consentBox(v, 'civil', office), office: office, title: TYPES.civil.title };
+    return applyEdits({ type: 'civil', level: lvl, head: head, units: U, closing: closing, box: consentBox(v, 'civil', office), office: office, title: TYPES.civil.title }, v);
   }
 
   function build(v, lvl) {
@@ -911,7 +1010,7 @@
   }
   function blockHtml(b) {
     if (b.k === 'p') {
-      return scaleWrap('<p class="blk" style="' + pStyle(b) + '">' + (runsHtml(b.runs) || '&nbsp;') + '</p>', b.scale);
+      return scaleWrap('<p class="blk' + (b.ed ? ' ed' : '') + '"' + (b.eid != null ? ' data-eid="' + b.eid + '"' : '') + ' style="' + pStyle(b) + '">' + (runsHtml(b.runs) || '&nbsp;') + '</p>', b.scale);
     }
     if (b.k === 'cols') {
       var k = 100 / b.scale;
@@ -1130,7 +1229,7 @@
 
   root.Wiim = {
     defaults: defaults, build: build, fit: fit, missing: missing, money: money, rate: rate, condText: condText,
-    toHtml: toHtml, toDocx: toDocx, fileName: fileName, plain: plain,
+    toHtml: toHtml, toDocx: toDocx, fileName: fileName, plain: plain, normRuns: normRuns, sameRuns: sameRuns, toggleFmt: toggleFmt,
     PAGE: PAGE, TEXT_W: TEXT_W, SC: SC, LEVELS: LEVELS, TYPES: TYPES
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Wiim;
@@ -1263,6 +1362,12 @@
     }
     pills.push('<span class="pill ok">3쪽 동의서</span>');
     if (m.level > 0 && !m.over[0] && !m.over[1]) pills.push('<span class="pill">줄 간격 자동 조정 ' + m.level + '단계</span>');
+    var na = m.edone ? Object.keys(m.edone).length : 0, no = m.orphans ? m.orphans.length : 0;
+    if (na) pills.push('<span class="pill">직접 수정 ' + na + '곳</span>');
+    if (no) {
+      pills.push('<span class="pill bad">적용되지 않은 수정 ' + no + '곳</span>');
+      msgs.push('입력값이 바뀌어 본문 글자가 달라진 문단은 직접 수정이 적용되지 않았습니다. 미리보기 위 수정 목록에서 확인하거나 되돌릴 수 있고, 입력값을 원래대로 돌리면 다시 적용됩니다.');
+    }
     el.innerHTML = pills.join('');
     al.innerHTML = msgs.map(function (t) { return '<div class="alert">' + t + '</div>'; }).join('');
     var miss = W.missing(S);
@@ -1277,9 +1382,11 @@
   if (window.ResizeObserver) new ResizeObserver(scalePages).observe($('#pages'));
   window.addEventListener('resize', scalePages);
 
+  var shown = null;   // 화면에 그려진 모델: 미리보기에서 고친 위치를 문서 모델과 맞추는 데 쓴다
   function render() {
-    last = W.fit(S);
+    last = shown = W.fit(S);
     $('#pages').innerHTML = W.toHtml(last);
+    armEdit(); edList();
     scalePages(); status(last); hints(); condHint();
   }
 
@@ -1365,6 +1472,149 @@
     }
     clearTimeout(clearT); delete b.dataset.arm; b.textContent = '모두 지우기';
     var keep = S.type; S = fresh(); S.type = keep; pull(); render(); say('모두 지웠습니다.');
+  });
+
+  /* ---- 직접 수정 (미리보기 문단을 바로 고친다) ---- */
+  var pagesEl = $('#pages'), edDirty = false, stT = 0;
+  function escH(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function edOn() { return $('#f-edit').checked; }
+  function armEdit() {
+    var on = edOn();
+    $$('#pages [data-eid]').forEach(function (el) { el.setAttribute('contenteditable', on ? 'true' : 'false'); el.spellcheck = false; });
+    $$('#edbar button').forEach(function (b) { b.disabled = !on; });
+  }
+  function edEl(node) {
+    var n = node && (node.nodeType === 1 ? node : node.parentElement);
+    return n && n.closest ? n.closest('#pages [data-eid]') : null;
+  }
+  // 문단 안의 글을 서식(굵게·밑줄·삭선)과 함께 읽는다
+  function readRuns(el) {
+    var out = [];
+    function walk(n) {
+      Array.prototype.forEach.call(n.childNodes, function (c) {
+        if (c.nodeType === 3) {
+          var t = c.nodeValue.replace(/[\r\n]+/g, ' ');
+          if (!t) return;
+          var p = c.parentElement, b = parseInt(getComputedStyle(p).fontWeight, 10) >= 600, u = false, s = false, e = p;
+          while (e) {
+            var d = getComputedStyle(e).textDecorationLine || '';
+            if (d.indexOf('underline') >= 0) u = true;
+            if (d.indexOf('line-through') >= 0) s = true;
+            if (e === el) break;
+            e = e.parentElement;
+          }
+          out.push({ x: t, b: b, u: u, s: s });
+        } else if (c.nodeType === 1 && c.tagName !== 'BR') walk(c);
+      });
+    }
+    walk(el);
+    return W.normRuns(out);
+  }
+  function saveEdit(el, rs) {
+    var eid = +el.getAttribute('data-eid'), key = shown && shown.ekeys[eid];
+    if (key == null) return false;
+    if (rs.length && W.sameRuns(rs, shown.eorig[eid])) delete S.edits[key]; else S.edits[key] = rs;
+    return true;
+  }
+  function liveStatus() {
+    if (stT) return;
+    stT = requestAnimationFrame(function () { stT = 0; last = W.fit(S); status(last); edList(); });
+  }
+  function offsetIn(el, node, off) {
+    var r = document.createRange(); r.selectNodeContents(el); r.setEnd(node, off); return r.toString().length;
+  }
+  function selectIn(el, a, z) {
+    var tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), n, pos = 0, got = false, r = document.createRange();
+    while ((n = tw.nextNode())) {
+      var len = n.nodeValue.length;
+      if (!got && a <= pos + len) { r.setStart(n, a - pos); got = true; }
+      if (got && z <= pos + len) { r.setEnd(n, z - pos); break; }
+      pos += len;
+    }
+    if (!got) return;
+    el.focus({ preventScroll: true });
+    var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  }
+  function fmt(flag) {
+    var sel = window.getSelection();
+    var r = sel && sel.rangeCount ? sel.getRangeAt(0) : null, el = r && edEl(r.commonAncestorContainer);
+    if (!el || r.collapsed) { say('서식을 바꿀 글자를 미리보기에서 드래그해 선택한 뒤 눌러 주십시오.', 'bad'); return; }
+    var a = offsetIn(el, r.startContainer, r.startOffset), z = offsetIn(el, r.endContainer, r.endOffset);
+    if (!saveEdit(el, W.toggleFmt(readRuns(el), a, z, flag))) return;
+    var eid = el.getAttribute('data-eid');
+    edDirty = false; render();
+    var ne = $('#pages [data-eid="' + eid + '"]');
+    if (ne) selectIn(ne, a, z);
+  }
+  function edKeys() { return Object.keys(S.edits).filter(function (k) { return k.indexOf(S.type + '\u0002') === 0; }); }
+  function edList() {
+    var keys = edKeys(), box = $('#edlist');
+    box.hidden = !keys.length;
+    if (!keys.length) return;
+    var done = (shown && shown.edone) || {};
+    $('#edlistSum').textContent = '직접 수정 ' + keys.length + '곳 (목록 보기)';
+    $('#edlistBody').innerHTML = keys.map(function (k, i) {
+      var base = k.split('\u0001')[0].split('\u0002')[1].replace(/[\s\u00a0]+/g, ' ').trim();
+      var kind = S.edits[k].length ? '수정' : '삭제', on = !!done[k];
+      return '<li' + (on ? '' : ' class="off"') + '><span class="tx">' + escH(base.length > 44 ? base.slice(0, 44) + '…' : base) + '</span><span class="st">' + kind + (on ? '' : ' · 입력값이 바뀌어 적용 안 됨') + '</span><button type="button" class="link" data-ed-del="' + i + '">되돌리기</button></li>';
+    }).join('');
+  }
+
+  pagesEl.addEventListener('input', function (e) {
+    var el = edEl(e.target); if (!el) return;
+    if (saveEdit(el, readRuns(el))) { edDirty = true; liveStatus(); }
+  });
+  pagesEl.addEventListener('beforeinput', function (e) {
+    if (!edEl(e.target)) return;
+    if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak' || e.inputType === 'insertFromDrop') e.preventDefault();
+  });
+  pagesEl.addEventListener('paste', function (e) {
+    if (!edEl(e.target)) return;
+    e.preventDefault();
+    var t = String((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\s*[\r\n]+\s*/g, ' ');
+    if (t) document.execCommand('insertText', false, t);
+  });
+  pagesEl.addEventListener('drop', function (e) { if (edEl(e.target)) e.preventDefault(); });
+  pagesEl.addEventListener('keydown', function (e) {
+    if (!edEl(e.target)) return;
+    var k = (e.key || '').toLowerCase(), mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (mod && !e.shiftKey && (k === 'b' || k === 'u')) { e.preventDefault(); fmt(k); }
+    else if (mod && e.shiftKey && k === 'x') { e.preventDefault(); fmt('s'); }
+    else if (mod && k === 'i') e.preventDefault();
+  });
+  pagesEl.addEventListener('focusout', function () {
+    if (!edDirty) return;
+    setTimeout(function () {
+      var a = document.activeElement;
+      if (a && (pagesEl.contains(a) || $('#edbar').contains(a))) return;
+      edDirty = false; render();
+    }, 0);
+  });
+  $('#edbar').addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
+  $('#f-edit').addEventListener('change', function () { armEdit(); });
+  $$('[data-fmt]').forEach(function (b) { b.addEventListener('click', function () { fmt(b.getAttribute('data-fmt')); }); });
+  $('#btn-ed-undo').addEventListener('click', function () {
+    var sel = window.getSelection(), el = sel && sel.rangeCount ? edEl(sel.anchorNode) : null;
+    if (!el) { say('원래대로 되돌릴 문단을 미리보기에서 먼저 클릭해 주십시오.', 'bad'); return; }
+    var key = shown.ekeys[+el.getAttribute('data-eid')];
+    if (key == null || !Object.prototype.hasOwnProperty.call(S.edits, key)) { say('이 문단은 고친 곳이 없습니다.'); return; }
+    delete S.edits[key]; edDirty = false; render(); say('이 문단을 원래대로 되돌렸습니다.', 'ok');
+  });
+  $('#edlistBody').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ed-del]'); if (!b) return;
+    var keys = edKeys(); delete S.edits[keys[+b.getAttribute('data-ed-del')]];
+    edDirty = false; render();
+  });
+  var edClearT = 0;
+  $('#btn-ed-clear').addEventListener('click', function () {
+    var b = this;
+    if (!b.getAttribute('data-arm')) {
+      b.setAttribute('data-arm', '1'); b.textContent = '한 번 더 누르면 모두 되돌립니다';
+      clearTimeout(edClearT); edClearT = setTimeout(function () { b.removeAttribute('data-arm'); b.textContent = '수정 모두 되돌리기'; }, 3000);
+      return;
+    }
+    clearTimeout(edClearT); b.removeAttribute('data-arm'); b.textContent = '수정 모두 되돌리기';
+    edKeys().forEach(function (k) { delete S.edits[k]; }); edDirty = false; render(); say('이 양식의 직접 수정을 모두 되돌렸습니다.', 'ok');
   });
 
   pull(); render(); ready();
